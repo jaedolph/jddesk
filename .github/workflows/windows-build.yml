@@ -18,6 +18,7 @@ jobs:
       run: |
         nuitka --standalone --output-dir=dist/jddesk --include-package-data=jddesk -o jddesk.exe --remove-output --assume-yes-for-downloads .\jddesk\__main__.py
         copy .\windows\* .\dist\jddesk
+        Set-Content -Path .\dist\jddesk\version.txt -Value "${{github.ref_name }}"
         cd dist
         powershell Compress-Archive jddesk jddesk-${{github.ref_name }}-windows-amd64.zip
     - name: Upload release artifiacts

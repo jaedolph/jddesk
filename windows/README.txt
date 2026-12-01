@@ -22,3 +22,10 @@ Run the "configure.bat" script again
 OR
 
 Manually edit the "jddesk.ini" file
+
+
+## upgrade to the latest version
+
+Run the "upgrade.bat" script. It downloads the latest release and replaces the program files in
+this folder. Your configuration ("jddesk.ini") is kept. If jddesk is running it will be stopped,
+so run "run.bat" again once the upgrade finishes.
