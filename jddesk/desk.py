@@ -313,10 +313,12 @@ class DeskController:
         """Attempts to recconect to the display server."""
         try:
             self.sio_client.connect("http://" + self.config.display_server_address)
-            LOG.info("reconnected to display server")
         except socketio.client.exceptions.SocketIOError as exp:
             LOG.error("failed to reconnect: %s", exp)
-            self.reconnect_display_server_required = False
+            return
+
+        self.reconnect_display_server_required = False
+        LOG.info("reconnected to display server")
 
     def display_height(self) -> None:
         """Sends a height update to the display server."""
@@ -396,7 +398,7 @@ class DeskController:
             LOG.info("refunding %s (failed to move desk)", user)
             await self.twitch.update_redemption_status(
                 self.broadcaster_id,
-                self.desk_up_reward_id,
+                self.desk_down_reward_id,
                 redemption_id,
                 CustomRewardRedemptionStatus.CANCELED,
             )
