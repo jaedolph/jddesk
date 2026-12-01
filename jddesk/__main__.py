@@ -3,6 +3,7 @@
 import logging
 import asyncio
 import argparse
+import sys
 import threading
 import traceback
 
@@ -33,10 +34,11 @@ def load_config(config_file_path: str) -> DeskConfig:
     return config
 
 
-async def run_controller(config: DeskConfig) -> None:
+async def run_controller(config: DeskConfig) -> int:
     """Initializes and runs the desk controller.
 
     :param config: DeskConfig object containing the configuration
+    :return: the exit code for the program
     """
 
     desk_controller = desk.DeskController(config)
@@ -45,7 +47,9 @@ async def run_controller(config: DeskConfig) -> None:
     try:
         await desk_controller.run()
     except desk.FatalException:
-        common.custom_exit(1)
+        return 1
+
+    return 0
 
 
 def run_display_server(config: DeskConfig) -> None:
@@ -124,10 +128,12 @@ def main() -> None:
         display_server.daemon = True
         display_server.start()
 
-    # run the desk controller
-    asyncio.run(run_controller(config), debug=False)
-
-    common.custom_exit(0)
+    # run the desk controller, exiting only once the event loop has finished
+    exit_code = asyncio.run(run_controller(config), debug=False)
+    if exit_code != 0:
+        common.custom_exit(exit_code)
+    # the controller was stopped on request (e.g. Ctrl+C), so exit without waiting for input
+    sys.exit(exit_code)
 
 
 if __name__ == "__main__":
