@@ -5,6 +5,10 @@ on:
     types: [published]
   # manual test builds: uploads the build as a workflow artifact instead of a release asset
   workflow_dispatch:
+  # keeps the Nuitka cache warm: release (tag) runs can only restore caches
+  # saved on their own tag or on the default branch
+  push:
+    branches: [main]
 jobs:
   build:
     runs-on: 'windows-latest'
