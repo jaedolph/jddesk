@@ -26,7 +26,7 @@ jobs:
           nuitka-${{ runner.os }}-
     - name: Build Windows binaries
       run: |
-        nuitka --standalone --lto=no --output-dir=dist/jddesk --include-package-data=jddesk -o jddesk.exe --remove-output --assume-yes-for-downloads .\jddesk\__main__.py
+        nuitka --standalone --lto=no --output-dir=dist/jddesk --include-package-data=jddesk --include-package-data=winrt -o jddesk.exe --remove-output --assume-yes-for-downloads .\jddesk\__main__.py
         copy .\windows\* .\dist\jddesk
         Set-Content -Path .\dist\jddesk\version.txt -Value "${{github.ref_name }}"
         cd dist
