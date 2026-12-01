@@ -19,6 +19,9 @@ DESK_GET_HEIGHT_GATT_CMD = b"\xF1\xF1\x07\x00\x07\x7E"  # desk will reply with i
 DESK_HEIGHT_FRAME_HEADER = b"\xF2\xF2\x01\x03"
 # Raw height values (in mm) at or above this are invalid
 DESK_HEIGHT_MAX_VALID_RAW = 1500
+# When the handset is set to inches the desk reports height in tenths of an inch. Raw values at or
+# below this are treated as inches (same threshold as the official app).
+DESK_HEIGHT_MAX_INCHES_RAW = 550
 
 # UUIDs found for BLE characteristics for OMNIDESK and UPLIFT Desk
 OMNIDESK_DATA_IN_UUID = "0000ff01-0000-1000-8000-00805f9b34fb"
@@ -57,8 +60,9 @@ def custom_exit(return_code: int) -> None:
 def get_height_in_cm(data: bytes | bytearray) -> Optional[float]:
     """Takes binary data from the height update notification and converts it to a height in cm.
 
-    Height frames have the format ``F2 F2 01 03 <mm hi> <mm lo> <??> <checksum> 7E``. Any other
-    frame sent by the desk (e.g. error codes) is ignored.
+    Height frames have the format ``F2 F2 01 03 <hi> <lo> <??> <checksum> 7E``. The height is in mm,
+    or in tenths of an inch if the handset is set to inches. Any other frame sent by the desk (e.g.
+    error codes) is ignored.
 
     :param data: data from the height update notification
     :returns: the height in centimeters, or None if the data is not a valid height frame
@@ -75,6 +79,9 @@ def get_height_in_cm(data: bytes | bytearray) -> Optional[float]:
     height_raw = int.from_bytes(data[start : start + 2], "big")
     if height_raw >= DESK_HEIGHT_MAX_VALID_RAW:
         return None
+
+    if height_raw <= DESK_HEIGHT_MAX_INCHES_RAW:
+        return round(height_raw * 2.54) / 10.0
 
     return height_raw / 10.0
 
