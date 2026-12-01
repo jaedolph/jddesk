@@ -3,9 +3,13 @@ name: Release Windows binaries
 on:
   release:
     types: [published]
+  # manual test builds: uploads the build as a workflow artifact instead of a release asset
+  workflow_dispatch:
 jobs:
   build:
     runs-on: 'windows-latest'
+    env:
+      VERSION: ${{ github.event_name == 'release' && github.ref_name || format('dev-{0}', github.sha) }}
 
     steps:
     - uses: actions/checkout@v4
@@ -28,12 +32,20 @@ jobs:
       run: |
         nuitka --standalone --lto=no --output-dir=dist/jddesk --include-package-data=jddesk --include-package-data=winrt --include-package=winrt -o jddesk.exe --remove-output --assume-yes-for-downloads .\jddesk\__main__.py
         copy .\windows\* .\dist\jddesk
-        Set-Content -Path .\dist\jddesk\version.txt -Value "${{github.ref_name }}"
+        Set-Content -Path .\dist\jddesk\version.txt -Value "${{ env.VERSION }}"
         cd dist
-        powershell Compress-Archive jddesk jddesk-${{github.ref_name }}-windows-amd64.zip
+        powershell Compress-Archive jddesk jddesk-${{ env.VERSION }}-windows-amd64.zip
     - name: Upload release artifiacts
+      if: github.event_name == 'release'
       run: |
-        gh release upload ${{github.event.release.tag_name}} dist/jddesk-${{github.ref_name }}-windows-amd64.zip
+        gh release upload ${{github.event.release.tag_name}} dist/jddesk-${{ env.VERSION }}-windows-amd64.zip
       env:
         GITHUB_TOKEN: ${{ github.TOKEN }}
       shell: bash
+    - name: Upload test build
+      if: github.event_name == 'workflow_dispatch'
+      uses: actions/upload-artifact@v4
+      with:
+        name: jddesk-${{ env.VERSION }}-windows-amd64
+        path: dist/jddesk
+        retention-days: 7
