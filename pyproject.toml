@@ -10,7 +10,7 @@ dependencies = [
     "flask",
     "flask_socketio",
     "python-socketio[client]",
-    "bleak",
+    "bleak>=3,<4",
     "twitchAPI",
     "pwinput",
 ]
