@@ -4,7 +4,8 @@ import logging
 import signal
 import sys
 import asyncio
-from typing import Optional
+from types import FrameType
+from typing import Any, Optional
 
 import socketio
 from bleak import BleakClient
@@ -25,6 +26,12 @@ POLL_INTERVAL = 1
 HEIGHT_QUERY_ATTEMPTS = 3
 # time in seconds to wait for the desk to reply to a height query
 HEIGHT_QUERY_TIMEOUT = 1
+# time in seconds to wait for the controller to shut down when the console window is closed on
+# Windows (Windows kills the process after about 5 seconds)
+CONSOLE_CLOSE_TIMEOUT = 4
+# Windows console control events for the console window closing, the user logging off and the
+# system shutting down
+CONSOLE_CLOSE_EVENTS = (2, 5, 6)
 
 LOG = logging.getLogger("jddesk")
 
@@ -75,36 +82,111 @@ class DeskController:
         self.eventsub = None
         self.reconnect_bluetooth_required = False
         self.reconnect_display_server_required = False
+        self.exit_task: Optional[asyncio.Task[None]] = None
+        self.shutdown_task: Optional[asyncio.Task[None]] = None
+        # reference to the Windows console control handler (must not be garbage collected)
+        self.console_ctrl_handler: Any = None
 
     def configure_signal_handlers(self) -> None:
-        """Ensure graceful shutdown is handled on SIGINT and SIGTERM signals (only works for
-        linux)."""
-        LOG.debug("configuring signal handlers")
-        loop = asyncio.get_event_loop()
-        try:
-            loop.add_signal_handler(
-                signal.SIGINT, lambda: asyncio.create_task(self.exit_gracefully())
-            )
-            loop.add_signal_handler(
-                signal.SIGTERM, lambda: asyncio.create_task(self.exit_gracefully())
-            )
-        except NotImplementedError as exp:
-            LOG.warning("Could not set up signal handlers: %s", exp)
+        """Ensure graceful shutdown is handled when the controller is asked to stop.
 
-    async def exit_gracefully(self) -> None:
-        """Gracefully shut down the controller."""
+        On Linux this handles SIGINT and SIGTERM. On Windows this handles Ctrl+C, Ctrl+Break and the
+        console window being closed.
+        """
+        LOG.debug("configuring signal handlers")
+        loop = asyncio.get_running_loop()
+
+        if sys.platform == "win32":
+            self._configure_windows_signal_handlers(loop)
+            return
+
+        try:
+            for sig in (signal.SIGINT, signal.SIGTERM):
+                loop.add_signal_handler(sig, self.request_exit)
+        except NotImplementedError:
+            LOG.debug("signal handlers are not supported on this platform")
+
+    def _configure_windows_signal_handlers(self, loop: asyncio.AbstractEventLoop) -> None:
+        """Ensure graceful shutdown is handled on Windows.
+
+        ``loop.add_signal_handler()`` is not implemented on Windows, so Ctrl+C and Ctrl+Break are
+        handled using ``signal.signal()`` instead. Closing the console window (or logging off or
+        shutting down) does not raise a signal, so a console control handler is registered to
+        handle those events.
+
+        :param loop: the event loop the controller is running in
+        """
+        if sys.platform != "win32":
+            return
+
+        # pylint: disable=import-outside-toplevel
+        import ctypes
+        from ctypes import wintypes
+
+        def signal_handler(signum: int, frame: Optional[FrameType]) -> None:
+            del frame
+            LOG.debug("received signal %s", signum)
+            loop.call_soon_threadsafe(self.request_exit)
+
+        signal.signal(signal.SIGINT, signal_handler)
+        signal.signal(signal.SIGBREAK, signal_handler)
+
+        def console_ctrl_handler(event: int) -> bool:
+            # Ctrl+C and Ctrl+Break are left to the signal handlers above
+            if event not in CONSOLE_CLOSE_EVENTS:
+                return False
+            LOG.debug("received console control event %s", event)
+            # Windows terminates the process as soon as this handler returns, so wait for the
+            # controller to finish shutting down first.
+            future = asyncio.run_coroutine_threadsafe(self.shutdown(), loop)
+            try:
+                future.result(timeout=CONSOLE_CLOSE_TIMEOUT)
+            except Exception as exp:  # pylint: disable=broad-exception-caught
+                LOG.error("failed to shut down controller cleanly: %s", repr(exp))
+            return True
+
+        handler_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.DWORD)
+        # keep a reference to the handler so it doesn't get garbage collected
+        self.console_ctrl_handler = handler_type(console_ctrl_handler)
+        if not ctypes.windll.kernel32.SetConsoleCtrlHandler(self.console_ctrl_handler, True):
+            LOG.debug("could not set console control handler: %s", ctypes.WinError())
+
+    def request_exit(self) -> None:
+        """Start shutting down the controller and exit once it is finished."""
+        if self.exit_task is None:
+            self.exit_task = asyncio.create_task(self.shutdown())
+            # exit from a callback rather than inside the task, so the SystemExit propagates out of
+            # the event loop without asyncio logging it as an unhandled task exception
+            self.exit_task.add_done_callback(lambda _: sys.exit(0))
+
+    async def shutdown(self) -> None:
+        """Stop the controller and close its connections.
+
+        Can be called multiple times. Subsequent calls wait for the first shutdown to finish.
+        """
         self.running = False
+        if self.shutdown_task is None:
+            self.shutdown_task = asyncio.create_task(self._close_connections())
+        await asyncio.shield(self.shutdown_task)
+
+    async def _close_connections(self) -> None:
+        """Close the connections to Twitch and the display server."""
         if self.eventsub:
             LOG.info("stopping eventsub...")
-            await self.eventsub.stop()
+            try:
+                await self.eventsub.stop()
+            except Exception as exp:  # pylint: disable=broad-exception-caught
+                LOG.error("failed to stop eventsub: %s", repr(exp))
         if self.twitch:
             LOG.info("disconnecting from twitch api...")
-            await self.twitch.close()
+            try:
+                await self.twitch.close()
+            except Exception as exp:  # pylint: disable=broad-exception-caught
+                LOG.error("failed to disconnect from twitch api: %s", repr(exp))
         if self.config.display_server_enabled:
             LOG.info("disconnecting from display server...")
             self.sio_client.disconnect()
         LOG.info("controller shutting down")
-        sys.exit(0)
 
     def on_notification(self, sender: BleakGATTCharacteristic, data: bytearray) -> None:
         """Keep track of the desk height in realtime by listening for GATT notifications.
