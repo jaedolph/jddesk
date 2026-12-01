@@ -27,7 +27,7 @@ class DeskHeightTester:
         self.data_out_uuid: Optional[str] = None
         self.data_in_uuid: Optional[str] = None
 
-    def on_notification(self, sender: BleakGATTCharacteristic, data: bytes) -> None:
+    def on_notification(self, sender: BleakGATTCharacteristic, data: bytearray) -> None:
         """Keep track of the desk height in realtime by listening for GATT notifications.
 
         :param sender: GATT characteristic of the notification

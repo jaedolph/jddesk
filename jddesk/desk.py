@@ -106,7 +106,7 @@ class DeskController:
         LOG.info("controller shutting down")
         sys.exit(0)
 
-    def on_notification(self, sender: BleakGATTCharacteristic, data: bytes) -> None:
+    def on_notification(self, sender: BleakGATTCharacteristic, data: bytearray) -> None:
         """Keep track of the desk height in realtime by listening for GATT notifications.
 
         If a notification is received for a height update (seems to happen constantly when the desk

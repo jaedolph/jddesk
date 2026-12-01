@@ -227,7 +227,7 @@ class DeskConfig:
         return self.config.getboolean("TWITCH", "ENABLE_BITS")
 
     @bits_enabled.setter
-    def bits_enabled(self, value: str) -> None:
+    def bits_enabled(self, value: bool) -> None:
         self.config["TWITCH"]["ENABLE_BITS"] = "yes" if value else "no"
 
     @property

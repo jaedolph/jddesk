@@ -54,7 +54,7 @@ def custom_exit(return_code: int) -> None:
     sys.exit(return_code)
 
 
-def get_height_in_cm(data: bytes) -> Optional[float]:
+def get_height_in_cm(data: bytes | bytearray) -> Optional[float]:
     """Takes binary data from the height update notification and converts it to a height in cm.
 
     Height frames have the format ``F2 F2 01 03 <mm hi> <mm lo> <??> <checksum> 7E``. Any other
