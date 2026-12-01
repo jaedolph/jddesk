@@ -9,6 +9,12 @@ on:
   # saved on their own tag or on the default branch
   push:
     branches: [main]
+    paths:
+      - 'jddesk/**'
+      - 'windows/**'
+      - 'pyproject.toml'
+      - 'MANIFEST.in'
+      - '.github/workflows/windows-build.yml'
 jobs:
   build:
     runs-on: 'windows-latest'
