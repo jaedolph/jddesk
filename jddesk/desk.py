@@ -82,7 +82,9 @@ class DeskController:
         self.eventsub = None
         self.reconnect_bluetooth_required = False
         self.reconnect_display_server_required = False
-        self.exit_task: Optional[asyncio.Task[None]] = None
+        # task running run(), cancelled by request_exit() to stop the controller
+        self.main_task: Optional[asyncio.Task[Any]] = None
+        self.exit_requested = False
         self.shutdown_task: Optional[asyncio.Task[None]] = None
         # reference to the Windows console control handler (must not be garbage collected)
         self.console_ctrl_handler: Any = None
@@ -152,12 +154,18 @@ class DeskController:
             LOG.debug("could not set console control handler: %s", ctypes.WinError())
 
     def request_exit(self) -> None:
-        """Start shutting down the controller and exit once it is finished."""
-        if self.exit_task is None:
-            self.exit_task = asyncio.create_task(self.shutdown())
-            # exit from a callback rather than inside the task, so the SystemExit propagates out of
-            # the event loop without asyncio logging it as an unhandled task exception
-            self.exit_task.add_done_callback(lambda _: sys.exit(0))
+        """Stop the controller in response to a signal.
+
+        This interrupts ``run()``, which then shuts the controller down and returns so the program
+        can exit once the event loop has finished.
+        """
+        if self.exit_requested:
+            return
+        self.exit_requested = True
+        self.running = False
+        # interrupt startup or the run loop, unless a shutdown is already in progress
+        if self.main_task is not None and self.shutdown_task is None:
+            self.main_task.cancel()
 
     async def shutdown(self) -> None:
         """Stop the controller and close its connections.
@@ -536,10 +544,32 @@ class DeskController:
             await self.eventsub.listen_channel_cheer(self.broadcaster_id, self.callback_bits)
 
     async def run(self) -> None:
-        """Run the desk controller."""
+        """Run the desk controller until it is asked to stop, then shut it down.
 
+        :raises FatalException: when the controller fails to start
+        :raises asyncio.CancelledError: when cancelled other than by ``request_exit()``
+        """
+        self.main_task = asyncio.current_task()
         self.configure_signal_handlers()
 
+        try:
+            await self._start_and_run()
+        except asyncio.CancelledError:
+            if not self.exit_requested:
+                raise
+            # cancelled by request_exit(), so carry on and shut down
+            assert self.main_task is not None
+            self.main_task.uncancel()
+
+        # Wait for the shutdown to finish before returning, otherwise asyncio.run() cancels it,
+        # which leaves the EventSub thread running and the process unable to exit.
+        await self.shutdown()
+
+    async def _start_and_run(self) -> None:
+        """Connect to everything, then run until the controller is stopped.
+
+        :raises FatalException: when the controller fails to start
+        """
         self.running = True
         if self.config.display_server_enabled:
             # connect to the display server
