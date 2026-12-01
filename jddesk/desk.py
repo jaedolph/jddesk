@@ -129,7 +129,7 @@ class DeskController:
             loop.call_soon_threadsafe(self.request_exit)
 
         signal.signal(signal.SIGINT, signal_handler)
-        signal.signal(signal.SIGBREAK, signal_handler)
+        signal.signal(signal.SIGBREAK, signal_handler)  # pylint: disable=no-member
 
         def console_ctrl_handler(event: int) -> bool:
             # Ctrl+C and Ctrl+Break are left to the signal handlers above
