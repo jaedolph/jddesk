@@ -2,7 +2,7 @@
 [project]
 name = "jddesk"
 description = "Code powering Jaedolph's desk related channel points rewards"
-version = "1.4.3"
+version = "1.4.4"
 authors = [
     { name = "Jaedolph - Lord of Games" }
 ]
