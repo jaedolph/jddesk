@@ -35,7 +35,8 @@ class DeskHeightTester:
         """
         del sender
         desk_height = common.get_height_in_cm(data)
-        print(f"Desk height is {desk_height}")
+        if desk_height is not None:
+            print(f"Desk height is {desk_height}")
 
     async def test_move_desk(self, height: float, notify: bool = True) -> None:
         """Test moving the desk to a specific height.

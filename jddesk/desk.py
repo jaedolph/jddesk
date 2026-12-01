@@ -4,6 +4,7 @@ import logging
 import signal
 import sys
 import asyncio
+from typing import Optional
 
 import socketio
 from bleak import BleakClient
@@ -20,6 +21,10 @@ from jddesk.config import DeskConfig
 
 # time in seconds to wait between each run loop
 POLL_INTERVAL = 1
+# number of times to send the height query to the desk on startup
+HEIGHT_QUERY_ATTEMPTS = 3
+# time in seconds to wait for the desk to reply to a height query
+HEIGHT_QUERY_TIMEOUT = 1
 
 LOG = logging.getLogger("jddesk")
 
@@ -52,6 +57,10 @@ class DeskController:
 
         self.height = self.config.desk_height_sitting
         self.state = common.STATE_SITTING
+        # set to True once the actual height of the desk has been received or assumed
+        self.height_known = False
+        # set while waiting for a reply to a height query
+        self.height_received: Optional[asyncio.Event] = None
 
         self.client = BleakClient(self.config.controller_mac)
 
@@ -109,31 +118,107 @@ class DeskController:
         del sender
 
         height_new = common.get_height_in_cm(data)
+        if height_new is None:
+            LOG.debug("ignoring non-height notification: %s", data.hex())
+            return
 
         LOG.debug("height=%s height_new=%s", self.height, height_new)
-        if height_new > self.height:
+        if not self.height_known:
+            # This is the first height reading (e.g. the reply to the height query sent on
+            # startup) so there is nothing to compare against. Assume the desk is stationary.
+            self.state = self.get_stationary_state(height_new)
+            self.height_known = True
+        elif height_new > self.height:
             # If height is increasing the desk is moving up.
             self.state = common.STATE_GOING_UP
         elif height_new < self.height:
             # If height is decreasing the desk is moving down.
             self.state = common.STATE_GOING_DOWN
-        elif height_new > self.config.desk_height_standing - 2:
-            # If the desk is not changing height and close to standing position, assume we are
-            # standing.
-            self.state = common.STATE_STANDING
-        elif height_new < self.config.desk_height_sitting + 2:
-            # If the desk is not changing height and close to sitting position, assume we are
-            # sitting.
-            self.state = common.STATE_SITTING
         else:
-            # If the desk isn't moving and is somewhere between the sitting and standing
-            # position, it probably got stuck or manually stopped so mark it as stopped.
-            self.state = common.STATE_STOPPED
+            self.state = self.get_stationary_state(height_new)
 
         self.height = height_new
         LOG.debug("state=%s", self.state)
+        if self.height_received is not None:
+            self.height_received.set()
         if self.config.display_server_enabled:
             self.display_height()
+
+    def get_stationary_state(self, height: float) -> str:
+        """Work out the state of the desk based on its height, assuming it is not moving.
+
+        :param height: current height of the desk in cm
+        :return: the state of the desk
+        """
+        if height > self.config.desk_height_standing - 2:
+            # If the desk is close to standing position, assume we are standing.
+            return common.STATE_STANDING
+        if height < self.config.desk_height_sitting + 2:
+            # If the desk is close to sitting position, assume we are sitting.
+            return common.STATE_SITTING
+        # If the desk is somewhere between the sitting and standing position, it probably got
+        # stuck or manually stopped so mark it as stopped.
+        return common.STATE_STOPPED
+
+    async def query_height(self) -> bool:
+        """Ask the desk for its current height.
+
+        The desk replies with a height notification which is handled by ``on_notification``, so
+        notifications must already be enabled before calling this.
+
+        :return: True if a height was received from the desk, False otherwise
+        """
+        self.height_received = asyncio.Event()
+        try:
+            for attempt in range(1, HEIGHT_QUERY_ATTEMPTS + 1):
+                LOG.debug("querying desk height (attempt %s)", attempt)
+                await self.client.write_gatt_char(
+                    self.config.data_in_uuid, common.DESK_GET_HEIGHT_GATT_CMD
+                )
+                try:
+                    await asyncio.wait_for(self.height_received.wait(), HEIGHT_QUERY_TIMEOUT)
+                    return True
+                except asyncio.TimeoutError:
+                    LOG.debug("no height received from desk")
+        finally:
+            self.height_received = None
+
+        return False
+
+    async def initialise_desk_state(self) -> None:
+        """Work out the current height and state of the desk.
+
+        The desk is asked for its current height. If the desk does not reply, it is moved to the
+        sitting position so the height and state are known.
+
+        :raises BleakError: when there is an issue communicating with the desk
+        :raises OSError: when there is an issue communicating with the desk
+        """
+        height_detection = self.config.desk_height_detection_enabled
+        height_read = False
+        try:
+            # notifications are needed to receive the reply to the height query
+            await self.client.start_notify(self.config.data_out_uuid, self.on_notification)
+            height_read = await self.query_height()
+        except (BleakError, OSError) as exp:
+            # if height detection is disabled, notifications may not be supported by the desk
+            if height_detection:
+                raise
+            LOG.debug("failed to read desk height: %s", exp)
+
+        if height_read:
+            LOG.info("desk height is %scm (%s)", self.height, self.state)
+        else:
+            LOG.warning("could not read desk height, ensuring desk is in sitting position...")
+            # the height is now assumed to be the sitting height
+            self.height_known = True
+            await self.move_desk_down()
+
+        if not height_detection:
+            try:
+                await self.client.stop_notify(self.config.data_out_uuid)
+            except (BleakError, OSError) as exp:
+                LOG.debug("failed to stop notifications: %s", exp)
 
     async def callback_bits(self, data: ChannelCheerEvent) -> None:
         """Callback for bit redemptions that moves desk according to the message.
@@ -391,13 +476,7 @@ class DeskController:
         LOG.info("connecting to desk bluetooth controller at %s...", self.config.controller_mac)
         try:
             await self.client.connect()
-            if self.config.desk_height_detection_enabled:
-                # start notifier for desk height updates
-                await self.client.start_notify(self.config.data_out_uuid, self.on_notification)
-            await asyncio.sleep(1)
-            # ensure desk is in sitting position
-            LOG.info("ensuring desk is in sitting position...")
-            await self.move_desk_down()
+            await self.initialise_desk_state()
         except (BleakError, OSError) as exp:
             LOG.error("failed to connect to desk via bluetooth: %s", exp)
             raise FatalException from exp

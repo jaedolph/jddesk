@@ -3,6 +3,7 @@
 import sys
 import os
 import pathlib
+from typing import Optional
 from twitchAPI.twitch import Twitch
 from twitchAPI.type import AuthScope
 
@@ -12,6 +13,12 @@ from twitchAPI.type import AuthScope
 DESK_UP_GATT_CMD = b"\xF1\xF1\x06\x00\x06\x7E"  # command will move desk to height preset 2
 DESK_DOWN_GATT_CMD = b"\xF1\xF1\x05\x00\x05\x7E"  # command will move desk to height preset 1
 DESK_STOP_GATT_CMD = b"\xF1\xF1\x2b\x00\x2b\x7E"  # command will stop the desk from moving
+DESK_GET_HEIGHT_GATT_CMD = b"\xF1\xF1\x07\x00\x07\x7E"  # desk will reply with its current height
+
+# Header of the notification frames the desk sends containing its current height
+DESK_HEIGHT_FRAME_HEADER = b"\xF2\xF2\x01\x03"
+# Raw height values (in mm) at or above this are invalid
+DESK_HEIGHT_MAX_VALID_RAW = 1500
 
 # UUIDs found for BLE characteristics for OMNIDESK and UPLIFT Desk
 OMNIDESK_DATA_IN_UUID = "0000ff01-0000-1000-8000-00805f9b34fb"
@@ -47,16 +54,29 @@ def custom_exit(return_code: int) -> None:
     sys.exit(return_code)
 
 
-def get_height_in_cm(data: bytes) -> float:
+def get_height_in_cm(data: bytes) -> Optional[float]:
     """Takes binary data from the height update notification and converts it to a height in cm.
 
+    Height frames have the format ``F2 F2 01 03 <mm hi> <mm lo> <??> <checksum> 7E``. Any other
+    frame sent by the desk (e.g. error codes) is ignored.
+
     :param data: data from the height update notification
-    :returns: the height in centimeters
+    :returns: the height in centimeters, or None if the data is not a valid height frame
     """
 
-    height = int.from_bytes(data[-5:-3], "big") / 10.0
+    idx = data.find(DESK_HEIGHT_FRAME_HEADER)
+    if idx == -1:
+        return None
 
-    return height
+    start = idx + len(DESK_HEIGHT_FRAME_HEADER)
+    if len(data) < start + 2:
+        return None
+
+    height_raw = int.from_bytes(data[start : start + 2], "big")
+    if height_raw >= DESK_HEIGHT_MAX_VALID_RAW:
+        return None
+
+    return height_raw / 10.0
 
 
 def get_height_in_bytes(height: float) -> bytes:
